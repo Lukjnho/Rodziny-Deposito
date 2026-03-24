@@ -344,6 +344,11 @@
         <div style="height:10px"></div>
       </div>
 
+      <!-- Indicador de carga -->
+      <div id="loading-productos" style="display:none;font-size:11px;color:var(--mut);text-align:center;padding:8px">
+        Cargando lista de productos...
+      </div>
+
       <!-- Buscador -->
       <div class="search-wrap">
         <span class="search-ico">🔍</span>
@@ -430,17 +435,781 @@
 
 <script>
 // ── PRODUCTOS ──────────────────────────────────────────────────────────────
-var MP = {
-  "Aceites y vinagres": ["Aceite de Girasol","Aceite de Oliva","Vinagre de Alcohol"],
-  "Bebidas": ["7 Up Lata 354cc (DEPOSITO)","Agua con Gas 500cc (DEPOSITO)","Agua sin Gas 500cc (DEPOSITO)","Aperol Botella 750cc (DEPOSITO)","Campari Botella 750cc (DEPOSITO)","Cynar Botella 750cc (DEPOSITO)","Fernet Branca 750 ml","Gin botella 750cc","Huelga de Amores Malbec Reserva (DEPOSITO)","Mirinda Lata 354cc (DEPOSITO)","Paso de los toros Pomelo 2.250 (DEPOSITO)","Paso de los Toros Tonica Lata (DEPOSITO)","Pepsi Lata 354cc (DEPOSITO)","Pepsi Light Lata 350cc (DEPOSITO)","Vermu Feriado Rojo","Vermu Feriado Rosado","Session IPA Deposito","Dorada Deposito","Amber Deposito","Soda Sifon 2L"],
-  "Carnes y embutidos": ["Bondiola","Chorizo","Colita de cuadril","Cuadril","Jamon cocido","Lomo","Panceta","Roast Beef","Suprema de Pollo","Surubi","Vacio"],
-  "Condimentos": ["Aji Molido","Ajo en Polvo","Ajo granulado","Albahaca Seca","Azucar","Cerveza lata (cocina)","Curcuma","Mostaza","Nuez Moscada","Oregano","Pimenton Dulce","Pimienta Negra","Sal entrefina","Sal Fina","Vino Blanco x ud.(COCINA)","Vino Tinto x ud.(COCINA)"],
-  "Harinas y huevos": ["Harina 000","Harina 0000","Huevos","Semolin"],
-  "Lácteos y quesos": ["Burrata","Crema de Leche","Leche Sachet x 1 L","Manteca","Queso crema","Queso Danbo","Queso Muzzarella","Queso Roquefort","Queso Sardo","Queso Sardo Silvia","Ricota"],
-  "Pastelería": ["Cacao Amargo en polvo","Chocolate semi amargo x 500gr.","Chocolinas x255gr","DPO Estabilizante","Dulce de leche","Galletitas Vainilla x6ud.","Pasta de pistacho","Vainilla en liquido"],
-  "Verduras y frutas": ["Ajo","Albahaca fresca","Apio","Cebolla","Champignones lata x460gr.","Choclo","Espinaca Congelada","Hongos portobello","Jengibre","Lata tomate italiano 2.5kg","Limon en fruta","Menta fresca","Morron Rojo","Naranjas","Papas","Perejil","Tomate en extracto x150g","Tomates Perita","Zanahoria","Zapallo brasilero"],
-  "Empaque y descartables": ["Bandeja Aluminio F275","Bolsa zipper 15*20 x 100ud.","Caja Carton 18*18*6","Guantes de nitrilo x100u","Rollo de film x1000","Servilletas de servicio 24*24 x1300u"]
+// ── URL DEL APPS SCRIPT (scope global para que todas las funciones lo usen) ──
+var SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz7s1BsvDsYbIYsF55MWK1G6Pqxj_CboTSh4czAPpmDxEkXC3f-pqEQ3FE-KPSdB14Z/exec';
+
+// ── PRODUCTOS — se cargan dinámicamente desde el Sheet ──────────────────────
+var MP = {}; // Se llena al cargar la página
+var MP_CARGADO = false;
+var FORM_VERSION = '3'; // Incrementar cuando cambie la estructura de datos del caché
+
+function cargarProductosDesdeSheet() {
+  var statusEl = document.getElementById('loading-productos');
+
+  // 1. Verificar caché válido con objetos {n,u}
+  try {
+    var cached = localStorage.getItem('rdz_productos_cache');
+    if (cached) {
+      var cacheData = JSON.parse(cached);
+      if (cacheData && cacheData.form_version === FORM_VERSION &&
+          cacheData.productos && Object.keys(cacheData.productos).length > 0) {
+        var primeraCat = Object.keys(cacheData.productos)[0];
+        var primerItem = cacheData.productos[primeraCat] && cacheData.productos[primeraCat][0];
+        if (primerItem && typeof primerItem === 'object' && primerItem.u) {
+          MP = cacheData.productos;
+          MP_CARGADO = true;
+          if (statusEl) statusEl.style.display = 'none';
+          if (S.tipo && S.tipo !== 'pt') renderLista('');
+        } else {
+          localStorage.removeItem('rdz_productos_cache');
+        }
+      } else {
+        localStorage.removeItem('rdz_productos_cache');
+        localStorage.removeItem('rdz_productos');
+      }
+    }
+  } catch(e) {
+    localStorage.removeItem('rdz_productos_cache');
+    localStorage.removeItem('rdz_productos');
+  }
+
+  // 2. Cargar desde Sheet — siempre, para actualizar caché
+  if (!MP_CARGADO && statusEl) statusEl.style.display = 'block';
+
+  var controller = new AbortController();
+  var timeout = setTimeout(function() {
+    controller.abort();
+    if (!MP_CARGADO) {
+      MP = MP_FALLBACK; MP_CARGADO = true;
+      if (statusEl) statusEl.style.display = 'none';
+      if (S.tipo && S.tipo !== 'pt') renderLista('');
+    }
+  }, 8000);
+
+  fetch(SCRIPT_URL + '?accion=productos', { signal: controller.signal })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      clearTimeout(timeout);
+      if (data.ok && data.data && Object.keys(data.data).length > 0) {
+        var cat0 = Object.keys(data.data)[0];
+        var item0 = data.data[cat0] && data.data[cat0][0];
+        var tieneU = item0 && typeof item0 === 'object' && item0.u;
+        if (tieneU) {
+          MP = data.data; MP_CARGADO = true;
+          try {
+            localStorage.setItem('rdz_productos_cache', JSON.stringify({
+              productos: data.data, version: data.version || Date.now(),
+              form_version: FORM_VERSION, fecha: new Date().toISOString()
+            }));
+            localStorage.removeItem('rdz_productos');
+          } catch(e){}
+          if (statusEl) statusEl.style.display = 'none';
+          if (S.tipo && S.tipo !== 'pt') renderLista(document.getElementById('search-inp').value || '');
+        } else if (!MP_CARGADO) {
+          MP = MP_FALLBACK; MP_CARGADO = true;
+          if (statusEl) statusEl.style.display = 'none';
+          if (S.tipo && S.tipo !== 'pt') renderLista('');
+        }
+      } else if (!MP_CARGADO) {
+        MP = MP_FALLBACK; MP_CARGADO = true;
+        if (statusEl) statusEl.style.display = 'none';
+        if (S.tipo && S.tipo !== 'pt') renderLista('');
+      }
+    })
+    .catch(function() {
+      clearTimeout(timeout);
+      if (!MP_CARGADO) {
+        MP = MP_FALLBACK; MP_CARGADO = true;
+        if (statusEl) statusEl.style.display = 'none';
+        if (S.tipo && S.tipo !== 'pt') renderLista('');
+      }
+    });
+}
+var MP_FALLBACK = {
+  "Vicctorello": [
+    {
+      "n": "Aceite de Girasol",
+      "u": "L"
+    },
+    {
+      "n": "Crema de Leche",
+      "u": "kg"
+    },
+    {
+      "n": "Leche Sachet x 1 L",
+      "u": "L"
+    },
+    {
+      "n": "Leche descremada en polvo",
+      "u": "kg"
+    },
+    {
+      "n": "Leche entera en polvo",
+      "u": "kg"
+    },
+    {
+      "n": "Manteca",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Cheddar",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Danbo",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Muzzarella",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Parmesano",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Pategras",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Provoleta",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Provolone",
+      "u": "kg"
+    },
+    {
+      "n": "Queso Sardo",
+      "u": "kg"
+    },
+    {
+      "n": "Queso crema",
+      "u": "kg"
+    },
+    {
+      "n": "Queso cremoso",
+      "u": "kg"
+    },
+    {
+      "n": "Vinagre de Alcohol",
+      "u": "L"
+    }
+  ],
+  "Cleto Almacen de Vinos": [
+    {
+      "n": "7 Locos La Coja",
+      "u": "unid."
+    },
+    {
+      "n": "Dos Makila Chardonnay (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Huelga de Amores Chardonnay Dulce(DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Huelga de Amores Malbec Reserva (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Jarabe Granadina 1L",
+      "u": "unid."
+    },
+    {
+      "n": "Kilari Patero (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "La Iride Chardonnay (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "La Iride Chardonnay dulce (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "La Iride Malbec Rose Dulce (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Marco Zunino Malbec Cerezo (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Pulpa Anana 1kg",
+      "u": "unid."
+    },
+    {
+      "n": "Pulpa Durazno 1kg",
+      "u": "unid."
+    },
+    {
+      "n": "Pulpa Mango 1kg",
+      "u": "unid."
+    },
+    {
+      "n": "Pulpa Maracuya 1kg",
+      "u": "unid."
+    },
+    {
+      "n": "Vermú(DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Vino Blanco x ud.(COCINA)",
+      "u": "unid."
+    },
+    {
+      "n": "Vino Tinto x ud.(COCINA)",
+      "u": "unid."
+    }
+  ],
+  "CLARG": [
+    {
+      "n": "7 Up Lata 354cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Agua con Gas 500cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Agua sin Gas 500cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Cerveza lata (cocina)",
+      "u": "unid."
+    },
+    {
+      "n": "H2O POMELO 500 cc(DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "H2O Pomelo 1.5 L(DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Mirinda Lata 354cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Paso de los Toros Pomelo Lata (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Paso de los Toros Tonica 1500cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Paso de los Toros Tonica Lata (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Paso de los toros Pomelo 2.250 (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Pepsi Lata 354cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Pepsi Light Lata 350cc (DEPOSITO)",
+      "u": "unid."
+    }
+  ],
+  "El Perro Cerveceria": [
+    {
+      "n": "APA Deposito",
+      "u": "L"
+    },
+    {
+      "n": "Amber Deposito",
+      "u": "L"
+    },
+    {
+      "n": "American IPA Deposito",
+      "u": "unid."
+    },
+    {
+      "n": "Dorada Deposito",
+      "u": "L"
+    },
+    {
+      "n": "Miel de rio Deposito",
+      "u": "unid."
+    },
+    {
+      "n": "Nepa Deposito",
+      "u": "L"
+    },
+    {
+      "n": "Perrito Malvado Deposito",
+      "u": "unid."
+    },
+    {
+      "n": "Session IPA Deposito",
+      "u": "L"
+    }
+  ],
+  "GRUPOSADAS": [
+    {
+      "n": "Aperol Botella 750cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Campari Botella 750cc (DEPOSITO)",
+      "u": "unid."
+    },
+    {
+      "n": "Cynar Botella 750cc (DEPOSITO)",
+      "u": "unid."
+    }
+  ],
+  "AD Libitum": [
+    {
+      "n": "Gin botella 750cc",
+      "u": "unid."
+    }
+  ],
+  "Brie Fiambreria": [
+    {
+      "n": "Vermu Feriado Rojo",
+      "u": "unid."
+    },
+    {
+      "n": "Vermu Feriado Rosado",
+      "u": "unid."
+    }
+  ],
+  "FrigoPorc": [
+    {
+      "n": "Bondiola",
+      "u": "kg"
+    },
+    {
+      "n": "Jamon cocido",
+      "u": "kg"
+    }
+  ],
+  "Carniceria La ESPERANZA": [
+    {
+      "n": "Chorizo",
+      "u": "kg"
+    },
+    {
+      "n": "Colita de cuadril",
+      "u": "kg"
+    },
+    {
+      "n": "Cuadril",
+      "u": "kg"
+    },
+    {
+      "n": "Lomo",
+      "u": "kg"
+    },
+    {
+      "n": "Pata muslo",
+      "u": "kg"
+    },
+    {
+      "n": "Roast Beef",
+      "u": "kg"
+    },
+    {
+      "n": "Vacio",
+      "u": "kg"
+    }
+  ],
+  "Santa Ana": [
+    {
+      "n": "Suprema de Pollo",
+      "u": "kg"
+    }
+  ],
+  "El Almacen Condimentos": [
+    {
+      "n": "Aji Molido",
+      "u": "kg"
+    },
+    {
+      "n": "Ajo en Polvo",
+      "u": "kg"
+    },
+    {
+      "n": "Ajo granulado",
+      "u": "kg"
+    },
+    {
+      "n": "Albahaca Seca",
+      "u": "kg"
+    },
+    {
+      "n": "Curcuma",
+      "u": "kg"
+    },
+    {
+      "n": "Laurel en Hoja Seco",
+      "u": "kg"
+    },
+    {
+      "n": "Nuez Moscada",
+      "u": "kg"
+    },
+    {
+      "n": "Oregano",
+      "u": "kg"
+    },
+    {
+      "n": "Pimenton Dulce",
+      "u": "kg"
+    },
+    {
+      "n": "Pimienta Negra",
+      "u": "kg"
+    },
+    {
+      "n": "Pimienta Negra en grano",
+      "u": "kg"
+    },
+    {
+      "n": "Romero seco",
+      "u": "kg"
+    },
+    {
+      "n": "Tomillo",
+      "u": "kg"
+    }
+  ],
+  "NARDELLI": [
+    {
+      "n": "Colorante carbon vegetal",
+      "u": "kg"
+    },
+    {
+      "n": "Edulcorante en sobre",
+      "u": "unid."
+    }
+  ],
+  "RESIPACK": [
+    {
+      "n": "Bandeja Aluminio F275",
+      "u": "unid."
+    },
+    {
+      "n": "Bobina Toalla Papel 25cmx400m",
+      "u": "unid."
+    },
+    {
+      "n": "Bolsa Camiseta 45*60 x20u",
+      "u": "unid."
+    },
+    {
+      "n": "Bolsa Emblocadas 20*30 x1000u",
+      "u": "unid."
+    },
+    {
+      "n": "Bolsa Papel Kraft 31*20*9 x50ud.",
+      "u": "unid."
+    },
+    {
+      "n": "Bolsa de arranque 45*60",
+      "u": "unid."
+    },
+    {
+      "n": "Bolsa zipper 15*20 x 100ud.",
+      "u": "unid."
+    },
+    {
+      "n": "Caja Carton 18*18*6",
+      "u": "unid."
+    },
+    {
+      "n": "Cinta Blanca x ud.",
+      "u": "unid."
+    },
+    {
+      "n": "Cinta scotch x ud.",
+      "u": "unid."
+    },
+    {
+      "n": "Cofia x ud.",
+      "u": "unid."
+    },
+    {
+      "n": "Cuchara Plastica Helado",
+      "u": "unid."
+    },
+    {
+      "n": "Cuchillo Plastico Vianda",
+      "u": "unid."
+    },
+    {
+      "n": "Folex 25*35 x1kg",
+      "u": "unid."
+    },
+    {
+      "n": "Guantes Latex Mediano x100u",
+      "u": "unid."
+    },
+    {
+      "n": "Guantes de nitrilo x100u",
+      "u": "unid."
+    },
+    {
+      "n": "Mangas descartables 30*50 x10ud",
+      "u": "unid."
+    },
+    {
+      "n": "Papel higienico x8u.",
+      "u": "unid."
+    },
+    {
+      "n": "Pote bisagra 250gr",
+      "u": "unid."
+    },
+    {
+      "n": "Rollo de film x1000",
+      "u": "unid."
+    },
+    {
+      "n": "Rollo de papel aluminio 38cm x1kg",
+      "u": "unid."
+    },
+    {
+      "n": "Servilletas de servicio 24*24 x1300u",
+      "u": "unid."
+    },
+    {
+      "n": "Sorbete Negro XL x 1000ud.",
+      "u": "unid."
+    },
+    {
+      "n": "Tapa Aluminio F275",
+      "u": "unid."
+    },
+    {
+      "n": "Tenedor Plastico Vianda",
+      "u": "unid."
+    },
+    {
+      "n": "Toallas Intercaladas x8paq. (Baño)",
+      "u": "unid."
+    },
+    {
+      "n": "Vasos descartables 330 cc",
+      "u": "unid."
+    }
+  ],
+  "LAUTARO SEMOLIN": [
+    {
+      "n": "Harina 000",
+      "u": "kg"
+    },
+    {
+      "n": "Semolin",
+      "u": "kg"
+    }
+  ],
+  "Biasoni": [
+    {
+      "n": "Harina 0000",
+      "u": "kg"
+    }
+  ],
+  "distribuidora \"EL PIBE\"": [
+    {
+      "n": "Chocolinas x255gr",
+      "u": "unid."
+    }
+  ],
+  "Dist. LUCERO": [
+    {
+      "n": "DPO Estabilizante",
+      "u": "kg"
+    },
+    {
+      "n": "Fructosoft",
+      "u": "unid."
+    },
+    {
+      "n": "Helado soft Milkaut",
+      "u": "L"
+    },
+    {
+      "n": "Pasta de pistacho",
+      "u": "kg"
+    },
+    {
+      "n": "Polvo soft Jamer",
+      "u": "kg"
+    }
+  ],
+  "Panaderia  ELENA": [
+    {
+      "n": "Pan rallado",
+      "u": "unid."
+    }
+  ],
+  "SyG Limpieza": [
+    {
+      "n": "Aerosol p/difusor x ud.",
+      "u": "unid."
+    },
+    {
+      "n": "CIF Mueble Botella",
+      "u": "unid."
+    },
+    {
+      "n": "Esponja p/antiadherente",
+      "u": "unid."
+    },
+    {
+      "n": "Lavandina en gel",
+      "u": "L"
+    }
+  ],
+  "JOT": [
+    {
+      "n": "Bidon Alcohol 70% x4.5L",
+      "u": "unid."
+    },
+    {
+      "n": "Bolsas 80*110 x10u",
+      "u": "unid."
+    },
+    {
+      "n": "Detergente Suelto x5L",
+      "u": "unid."
+    },
+    {
+      "n": "Lavandina Suelta x 5L",
+      "u": "unid."
+    }
+  ],
+  "MAXIMO ART. DE LIMPIEZA": [
+    {
+      "n": "Bolsas de residuos 45*60 x30u",
+      "u": "unid."
+    },
+    {
+      "n": "Desengrasante",
+      "u": "unid."
+    },
+    {
+      "n": "Desodorante de piso x5L",
+      "u": "unid."
+    },
+    {
+      "n": "Esponja",
+      "u": "unid."
+    },
+    {
+      "n": "Esponja de acero",
+      "u": "unid."
+    },
+    {
+      "n": "Jabon liquido para manos x 5L",
+      "u": "unid."
+    },
+    {
+      "n": "Naftalina",
+      "u": "unid."
+    }
+  ],
+  "VITAL \"Mayorista\"": [
+    {
+      "n": "Desodorante de ambiente x ud.",
+      "u": "unid."
+    }
+  ],
+  "Natalia Piceda Verduleria": [
+    {
+      "n": "Apio",
+      "u": "unid."
+    },
+    {
+      "n": "Choclo",
+      "u": "unid."
+    },
+    {
+      "n": "Durazno",
+      "u": "kg"
+    },
+    {
+      "n": "Pepino",
+      "u": "kg"
+    },
+    {
+      "n": "Pera",
+      "u": "kg"
+    },
+    {
+      "n": "Remolacha",
+      "u": "kg"
+    }
+  ],
+  "Polo Sur Helados": [
+    {
+      "n": "Arveja congelada",
+      "u": "kg"
+    },
+    {
+      "n": "Choclo Congelado",
+      "u": "kg"
+    },
+    {
+      "n": "Mix frutas congeladas",
+      "u": "kg"
+    }
+  ],
+  "El Eden": [
+    {
+      "n": "Boniato",
+      "u": "kg"
+    },
+    {
+      "n": "Cebolla morada",
+      "u": "kg"
+    },
+    {
+      "n": "Ciboulette",
+      "u": "unid."
+    },
+    {
+      "n": "Hongos portobello",
+      "u": "kg"
+    },
+    {
+      "n": "Nuez Mariposa",
+      "u": "kg"
+    },
+    {
+      "n": "Puerro",
+      "u": "unid."
+    },
+    {
+      "n": "Zucchini",
+      "u": "kg"
+    }
+  ],
+  "Oeste Pizza": [
+    {
+      "n": "Lata tomate italiano 2.5kg",
+      "u": "kg"
+    }
+  ],
+  "Grupo FRAMAP": [
+    {
+      "n": "Pistachos naturales",
+      "u": "kg"
+    }
+  ]
 };
+
 var PT = ["Cappelletti Humita (Deposito)","Mezzelune Bondiola braseada (Deposito)","Ñoquis de papa (Deposito)","Ñoquis relleno (deposito)","Ravioli Espinaca y quesos (Deposito)","Sorrentinos JyQ (Deposito)","Tagliatelles al huevo (Deposito)","Tagliatelles mixtos (Deposito)","Budin de pan","Flan","Tiramisu","Scarparo"];
 
 // ── ESTADO ─────────────────────────────────────────────────────────────────
@@ -510,12 +1279,18 @@ function renderLista(filtro) {
     });
   } else {
     Object.keys(fuente).forEach(function(cat) {
-      var prods = fuente[cat].filter(function(p) { return !f || p.toLowerCase().includes(f); });
+      var prods = fuente[cat].filter(function(p) {
+        var nombre = typeof p === 'object' ? p.n : p;
+        return !f || nombre.toLowerCase().includes(f);
+      });
       if (!prods.length) return;
       if (!f) html += '<div class="cat-lbl">'+cat+'</div>';
       prods.forEach(function(p) {
-        var safe = p.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
-        html += '<button type="button" class="prod-btn" data-nombre="'+safe+'"><span>'+p+'</span></button>';
+        var nombre = typeof p === 'object' ? p.n : p;
+        var unidad = typeof p === 'object' ? p.u : 'unid.';
+        var safe = nombre.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
+        var safeU = unidad.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
+        html += '<button type="button" class="prod-btn" data-nombre="'+safe+'" data-unidad="'+safeU+'"><span>'+nombre+'</span></button>';
       });
     });
   }
@@ -526,21 +1301,52 @@ function renderLista(filtro) {
     var btn = e.target.closest('.prod-btn');
     if (!btn) return;
     var nombre = btn.getAttribute('data-nombre');
+    var unidad = btn.getAttribute('data-unidad') || 'unid.';
     var ptidx  = btn.getAttribute('data-ptidx');
-    abrirAddForm(nombre || PT[parseInt(ptidx)]);
+    if (ptidx !== null) {
+      abrirAddForm(PT[parseInt(ptidx)], 'unid.');
+    } else {
+      abrirAddForm(nombre, unidad);
+    }
   };
 }
 
 function filtrar(q) { renderLista(q); }
 
 // ── MINI FORM: AGREGAR PRODUCTO ─────────────────────────────────────────────
-function abrirAddForm(nombre) {
+function abrirAddForm(nombre, unidadPredeterminada) {
   S.prodSeleccionado = nombre;
   S.motivoActual = null;
 
   document.getElementById('add-nombre').textContent = nombre;
-  document.getElementById('cant-inp').value = '';
+  var cantInp = document.getElementById('cant-inp');
+  cantInp.value = '';
   document.getElementById('btn-agregar').disabled = true;
+
+  // Pre-seleccionar la unidad del producto
+  if (unidadPredeterminada) {
+    var uniSel = document.getElementById('uni-sel');
+    var opciones = uniSel.options;
+    var encontrada = false;
+    for (var i = 0; i < opciones.length; i++) {
+      if (opciones[i].value === unidadPredeterminada ||
+          opciones[i].value.toLowerCase() === unidadPredeterminada.toLowerCase()) {
+        uniSel.selectedIndex = i;
+        encontrada = true;
+        break;
+      }
+    }
+    // Si no está en la lista, usar 'unid.' por defecto
+    if (!encontrada) uniSel.value = 'unid.';
+  }
+
+  // Re-registrar listener
+  cantInp.oninput = function() {
+    var val = parseFloat(this.value);
+    var necesitaMotivo = S.tipo === 'merma' || S.tipo === 'pt';
+    var motivoOk = !necesitaMotivo || S.motivoActual;
+    document.getElementById('btn-agregar').disabled = !(val > 0 && motivoOk);
+  };
 
   // Resetear motivos
   ['venc','prep','acc','otro'].forEach(function(m) {
@@ -567,6 +1373,23 @@ function cancelarAdd() {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+  // Limpiar caché viejo (strings simples sin unidades)
+  try {
+    var cached = localStorage.getItem('rdz_productos_cache');
+    if (cached) {
+      var d = JSON.parse(cached);
+      var cat = d.productos && Object.keys(d.productos)[0];
+      var item = cat && d.productos[cat] && d.productos[cat][0];
+      if (item && typeof item === 'string') {
+        localStorage.removeItem('rdz_productos_cache');
+        localStorage.removeItem('rdz_productos');
+      }
+    }
+  } catch(e) {}
+
+  // Cargar lista de productos desde el Sheet al iniciar
+  cargarProductosDesdeSheet();
+
   document.getElementById('cant-inp').addEventListener('input', function() {
     var val = parseFloat(this.value);
     var necesitaMotivo = S.tipo === 'merma' || S.tipo === 'pt';
@@ -697,8 +1520,6 @@ function enviar() {
     timestamp: ahora.getTime()
   };
 
-  var SCRIPT_URL = 'REEMPLAZAR_CON_TU_URL_DE_APPS_SCRIPT';
-
   if (SCRIPT_URL === 'REEMPLAZAR_CON_TU_URL_DE_APPS_SCRIPT') {
     setTimeout(function() { mostrarConfirmacion(payload); }, 700);
     return;
@@ -768,8 +1589,7 @@ function reset() {
   window.scrollTo(0,0);
 }
 
-// Init
-document.addEventListener('DOMContentLoaded', function() { renderLista(''); });
+// Init — renderLista se llama después de cargar productos
 </script>
 </body>
 </html>
